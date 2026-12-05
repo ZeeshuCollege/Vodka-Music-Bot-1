@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# SQLite databases & runtime data
+data/*.sqlite
+data/*.sqlite-*
+data/*.db
+data/*.db-*
+data/*.bak
+
+# Logs & test artifacts
+logs/
+*.log
+coverage/
+.moonlink/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
