@@ -3,8 +3,7 @@ import { createLogger } from './utils/logger.js';
 import { createClient } from './bot/createClient.js';
 import { loadCommands } from './commands/index.js';
 import { registerEvents } from './bot/registerEvents.js';
-import { createAudioManager } from './audio/createManager.js';
-import { registerNodeEvents } from './audio/nodeEvents.js';
+import { LocalManager } from './audio/localManager.js';
 import { registerPlayerEvents } from './audio/playerEvents.js';
 import { AudioAdapter } from './audio/audioAdapter.js';
 import { PlayerService } from './services/playerService.js';
@@ -87,24 +86,11 @@ async function main() {
   const client = createClient();
   const nowPlayingController = new NowPlayingController({ client, logger });
 
-  const { manager, nodeConfig } = createAudioManager({ client, env });
-
-  let recoveryService;
-  const nodeEvents = registerNodeEvents(manager, {
-    logger,
-    nodeConfig,
-    isShuttingDown: () => isShuttingDown,
-    onNodeReady: () => {
-      if (client.isReady() && recoveryService) {
-        void recoveryService.recoverOnReady({ client });
-      }
-    },
-  });
+  const manager = new LocalManager({ client, logger });
 
   const audioAdapter = new AudioAdapter({
     manager,
     logger,
-    clearRecoveryTimers: nodeEvents.clearAllRecoveryTimers,
     setShuttingDown: (value) => {
       isShuttingDown = value;
     },
@@ -117,7 +103,7 @@ async function main() {
     idleDisconnectMinutes: env.IDLE_DISCONNECT_MINUTES,
     logger,
   });
-  recoveryService = new RecoveryService({
+  const recoveryService = new RecoveryService({
     snapshotRepo,
     audioAdapter,
     logger,
@@ -206,17 +192,6 @@ async function main() {
   process.once('SIGTERM', () => void shutdown('SIGTERM', 0));
 
   process.on('unhandledRejection', (reason) => {
-    const message = reason instanceof Error ? reason.message : String(reason ?? '');
-    const stack = reason instanceof Error ? String(reason.stack ?? '') : '';
-    const isMoonlinkRestError =
-      (reason?.name === 'RestError' || message.includes('Server responded with status')) &&
-      stack.includes('moonlink.js');
-
-    if (isMoonlinkRestError) {
-      logger.error({ err: reason }, 'Recovered from unhandled Moonlink REST rejection');
-      return;
-    }
-
     logger.fatal({ err: reason }, 'Unhandled promise rejection; exiting safely');
     void shutdown('unhandledRejection', 1);
   });

@@ -69,25 +69,14 @@ describe('prefix command parsing and execution', () => {
     const logger = createLogger({ level: 'silent', destination: new PassThrough() });
     const fakeAdapter = {
       getStatusSnapshot: () => ({
+        mode: 'single-server',
+        engine: '@discordjs/voice + ffmpeg-static + innertube',
         initialized: true,
-        ready: false,
-        readyCount: 0,
-        totalCount: 1,
-        nodes: [
-          {
-            identifier: 'vodka-main',
-            host: '127.0.0.1',
-            port: 3000,
-            secure: false,
-            state: 'DISCONNECTED',
-            connected: false,
-            isNodeLink: false,
-            latencyMs: null,
-            stats: null,
-          },
-        ],
+        ready: true,
+        ffmpegAvailable: true,
+        activePlayers: 0,
+        playingPlayers: 0,
       }),
-      pingNode: async () => null,
     };
     const router = createCommandRouter({
       env: { BOT_PREFIX: ',' },

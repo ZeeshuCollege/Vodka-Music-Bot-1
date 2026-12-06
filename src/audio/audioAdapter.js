@@ -1,29 +1,41 @@
-import { AppError } from '../utils/errors.js';
+import { getFfmpegPath } from './extractors.js';
 import { translateSourceError } from './sourceResolver.js';
 
 /**
- * Isolates Moonlink.js behind an application adapter so commands and services
- * never depend directly on Moonlink internals.
+ * Isolates the in-process @discordjs/voice + FFmpeg manager behind an application adapter
+ * so commands and services remain decoupled from voice transport internals.
  */
 export class AudioAdapter {
   /**
    * @param {{
-   *   manager: import('moonlink.js').Manager,
+   *   manager: import('./localManager.js').LocalManager,
    *   logger: import('pino').Logger,
-   *   clearRecoveryTimers?: () => void,
    *   setShuttingDown?: (value: boolean) => void
    * }} deps
    */
-  constructor({ manager, logger, clearRecoveryTimers, setShuttingDown }) {
+  constructor({ manager, logger, setShuttingDown }) {
     this.manager = manager;
     this.logger = logger;
-    this.clearRecoveryTimers = clearRecoveryTimers ?? (() => {});
     this.setShuttingDown = setShuttingDown ?? (() => {});
     this.isShutdown = false;
   }
 
   /**
-   * Searches or loads a track/playlist through a ready node.
+   * Ensures the local audio engine is ready (always true unless shut down).
+   */
+  requireReadyNode() {
+    if (this.isShutdown || !this.manager?.initialized) {
+      throw translateSourceError(new Error('Audio subsystem is not ready'));
+    }
+    return {
+      identifier: 'in-process',
+      state: 'READY',
+      connected: true,
+    };
+  }
+
+  /**
+   * Searches or resolves a track/playlist locally.
    * @param {{ query: string, source?: string, requester?: unknown }} options
    */
   async search({ query, source = 'youtube', requester }) {
@@ -46,7 +58,7 @@ export class AudioAdapter {
   }
 
   /**
-   * Retrieves an active guild player or creates and connects a new one.
+   * Retrieves an active guild player or creates and joins voice.
    * @param {{
    *   guildId: string,
    *   voiceChannelId: string,
@@ -65,17 +77,15 @@ export class AudioAdapter {
       return existing;
     }
 
-    const player = this.manager.players.create({
+    const player = this.manager.createPlayer({
       guildId,
       voiceChannelId,
       textChannelId,
       volume,
-      autoLeave: false,
-      selfDeaf: true,
     });
 
     if (!player.connected) {
-      await player.connect({ selfDeaf: true, selfMute: false });
+      await player.connect();
     }
 
     return player;
@@ -94,131 +104,44 @@ export class AudioAdapter {
   }
 
   /**
-   * Returns true when at least one audio node is in READY state.
-   * @returns {boolean}
+   * Returns true when the local audio engine is initialized and not shut down.
    */
   isReady() {
-    return Boolean(this.manager.hasReadyNodes);
-  }
-
-  /**
-   * Returns the first ready node or throws a safe user-facing AppError.
-   */
-  requireReadyNode() {
-    const node = this.manager.readyNodes?.[0];
-    if (!node) {
-      throw new AppError(
-        'Audio server is temporarily unavailable. Please try again shortly.',
-        { code: 'AUDIO_NODE_UNAVAILABLE' },
-      );
-    }
-    return node;
-  }
-
-  /**
-   * Returns sanitized node status information (never includes passwords or tokens).
-   */
-  getNodesStatus() {
-    const nodes = [...this.manager.nodes.nodes.values()];
-    return nodes.map((node) => ({
-      identifier: node.identifier,
-      host: node.host,
-      port: node.port,
-      secure: Boolean(node.secure),
-      state: String(node.state ?? 'unknown'),
-      connected: Boolean(node.connected),
-      destroyed: Boolean(node.destroyed),
-      isNodeLink: Boolean(node.isNodeLink),
-      sessionId: node.sessionId || null,
-      latencyMs: Number.isFinite(node.latency) && node.latency >= 0 ? Math.round(node.latency) : null,
-      stats: node.stats
-        ? {
-            players: node.stats.players ?? 0,
-            playingPlayers: node.stats.playingPlayers ?? 0,
-            uptimeMs: node.stats.uptime ?? 0,
-            memoryUsedMb: node.stats.memory?.used
-              ? Number((node.stats.memory.used / (1024 * 1024)).toFixed(1))
-              : null,
-            cpuSystemLoadPct:
-              typeof node.stats.cpu?.systemLoad === 'number'
-                ? Number((node.stats.cpu.systemLoad * 100).toFixed(1))
-                : null,
-          }
-        : null,
-    }));
-  }
-
-  /**
-   * Measures live REST/WS latency against the first ready (or matching) node if connected.
-   * @param {string} [identifier]
-   * @returns {Promise<number | null>}
-   */
-  async pingNode(identifier) {
-    const target = identifier
-      ? this.manager.nodes.nodes.get(identifier)
-      : this.manager.readyNodes?.[0];
-
-    if (!target || !target.connected) {
-      return null;
-    }
-
-    try {
-      const ms = await target.ping();
-      return Number.isFinite(ms) ? Math.round(ms) : null;
-    } catch (error) {
-      this.logger.warn({ err: error, identifier: target.identifier }, 'Audio node ping failed');
-      return null;
-    }
+    return !this.isShutdown && Boolean(this.manager?.initialized);
   }
 
   /**
    * Summarizes overall audio readiness for health checks and diagnostic commands.
    */
   getStatusSnapshot() {
-    const nodes = this.getNodesStatus();
-    const readyCount = this.manager.readyNodes?.length ?? 0;
+    const players = this.manager?.players?.all ?? [];
+    const playingCount = players.filter((p) => p.playing && !p.paused).length;
+    const ffmpegAvailable = Boolean(getFfmpegPath());
+
     return {
-      initialized: Boolean(this.manager.initialized),
-      ready: readyCount > 0,
-      readyCount,
-      totalCount: nodes.length,
-      nodes,
+      mode: 'single-server',
+      engine: '@discordjs/voice + ffmpeg-static + innertube',
+      initialized: Boolean(this.manager?.initialized),
+      ready: this.isReady() && ffmpegAvailable,
+      ffmpegAvailable,
+      activePlayers: players.length,
+      playingPlayers: playingCount,
     };
   }
 
   /**
-   * Gracefully tears down recovery timers, active nodes, idle monitor, and manager database.
+   * Gracefully shuts down all active guild voice players.
    */
   async shutdown() {
     if (this.isShutdown) return;
     this.isShutdown = true;
     this.setShuttingDown(true);
-    this.clearRecoveryTimers();
 
-    if (this.manager.idleCheckInterval) {
-      clearInterval(this.manager.idleCheckInterval);
-      this.manager.idleCheckInterval = undefined;
-    }
-
-    for (const node of this.manager.nodes.nodes.values()) {
-      if (node.reconnectTimeout) {
-        clearTimeout(node.reconnectTimeout);
-        node.reconnectTimeout = undefined;
-      }
-      if (!node.destroyed) {
-        try {
-          await node.destroy();
-        } catch (error) {
-          this.logger.warn({ err: error, identifier: node.identifier }, 'Error destroying audio node');
-        }
-      }
-    }
-
-    if (this.manager.database && typeof this.manager.database.shutdown === 'function') {
+    if (typeof this.manager?.shutdown === 'function') {
       try {
-        await this.manager.database.shutdown();
+        await this.manager.shutdown();
       } catch (error) {
-        this.logger.warn({ err: error }, 'Error shutting down Moonlink database');
+        this.logger.warn({ err: error }, 'Error shutting down local audio manager');
       }
     }
   }

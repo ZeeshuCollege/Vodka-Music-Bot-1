@@ -1,15 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import ffmpegStaticPath from 'ffmpeg-static';
 import { loadEnv } from '../src/config/env.js';
 import { SqliteConnection } from '../src/database/connection.js';
 
 /**
- * Checks whether the current Node.js runtime meets minimum semver requirements.
+ * Checks whether the current Node.js runtime meets minimum semver requirements (Node 20.18+).
  * @param {string} [versionStr]
  * @param {[number, number, number]} [minimum]
  */
-export function checkNodeVersion(versionStr = process.versions.node, minimum = [22, 22, 2]) {
+export function checkNodeVersion(versionStr = process.versions.node, minimum = [20, 18, 0]) {
   const parts = String(versionStr)
     .split('.')
     .slice(0, 3)
@@ -30,7 +31,7 @@ export function checkNodeVersion(versionStr = process.versions.node, minimum = [
 }
 
 /**
- * Verifies SQLite connectivity and reports applied migrations without mutating schema.
+ * Verifies SQLite connectivity and reports driver + applied migrations cleanly.
  * @param {string} dbPath
  */
 export function checkSqliteDatabase(dbPath) {
@@ -49,6 +50,7 @@ export function checkSqliteDatabase(dbPath) {
     if (!tableExists) {
       return {
         ok: true,
+        driver: conn.driver,
         existed,
         migrated: false,
         appliedMigrations: 0,
@@ -58,6 +60,7 @@ export function checkSqliteDatabase(dbPath) {
     const row = conn.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get();
     return {
       ok: true,
+      driver: conn.driver,
       existed,
       migrated: true,
       appliedMigrations: Number(row?.count ?? 0),
@@ -68,105 +71,47 @@ export function checkSqliteDatabase(dbPath) {
 }
 
 /**
- * Probes NodeLink HTTP REST endpoint without exposing authorization credentials.
- * @param {{
- *   host: string,
- *   port: number,
- *   password: string,
- *   secure?: boolean,
- *   timeoutMs?: number,
- *   fetchImpl?: typeof fetch
- * }} params
+ * Verifies single-server in-process audio dependencies (FFmpeg binary, @discordjs/voice, DAVE).
  */
-export async function probeNodeLink({
-  host,
-  port,
-  password,
-  secure = false,
-  timeoutMs = 4000,
-  fetchImpl = fetch,
-}) {
-  const protocol = secure ? 'https' : 'http';
-  const baseUrl = `${protocol}://${host}:${port}`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  if (typeof timer.unref === 'function') timer.unref();
+export async function checkAudioSubsystem() {
+  const ffmpegAvailable = Boolean(ffmpegStaticPath && fs.existsSync(ffmpegStaticPath));
+  let voiceLoaded = false;
+  let daveLoaded = false;
 
   try {
-    const response = await fetchImpl(`${baseUrl}/v4/info`, {
-      method: 'GET',
-      headers: {
-        Authorization: password,
-      },
-      signal: controller.signal,
-    });
-
-    if (response.status === 401 || response.status === 403) {
-      return {
-        ok: false,
-        reachable: true,
-        authenticated: false,
-        status: response.status,
-        error: 'NodeLink rejected NODELINK_PASSWORD (HTTP authentication failure).',
-      };
-    }
-
-    if (!response.ok) {
-      return {
-        ok: false,
-        reachable: true,
-        authenticated: false,
-        status: response.status,
-        error: `NodeLink returned HTTP ${response.status}.`,
-      };
-    }
-
-    const info = await response.json().catch(() => null);
-    return {
-      ok: true,
-      reachable: true,
-      authenticated: true,
-      status: response.status,
-      version: info?.version?.semver ?? info?.version ?? 'unknown',
-      isNodeLink: Boolean(info?.isNodelink ?? info?.isNodeLink ?? info),
-      sourceManagers: Array.isArray(info?.sourceManagers) ? info.sourceManagers : [],
-    };
-  } catch (error) {
-    const isAbort = error?.name === 'AbortError';
-    return {
-      ok: false,
-      reachable: false,
-      authenticated: false,
-      status: null,
-      error: isAbort
-        ? `Timed out connecting to NodeLink at ${baseUrl} after ${timeoutMs}ms.`
-        : `Could not connect to NodeLink at ${baseUrl}: ${error instanceof Error ? error.message : 'Network error'}`,
-    };
-  } finally {
-    clearTimeout(timer);
+    await import('@discordjs/voice');
+    voiceLoaded = true;
+  } catch {
+    voiceLoaded = false;
   }
+
+  try {
+    await import('@snazzah/davey');
+    daveLoaded = true;
+  } catch {
+    daveLoaded = false;
+  }
+
+  return {
+    ok: ffmpegAvailable && voiceLoaded && daveLoaded,
+    mode: 'single-server',
+    ffmpegAvailable,
+    voiceLoaded,
+    daveLoaded,
+  };
 }
 
 /**
- * Runs complete deployment pre-flight checks cleanly without exposing secrets.
- * @param {{ skipNodeLink?: boolean, envSource?: Record<string, string | undefined>, fetchImpl?: typeof fetch }} [options]
+ * Runs complete single-server deployment pre-flight checks cleanly without exposing secrets.
+ * @param {{ envSource?: Record<string, string | undefined> }} [options]
  */
-export async function runHealthCheck({ skipNodeLink = false, envSource, fetchImpl = fetch } = {}) {
+export async function runHealthCheck({ envSource } = {}) {
   const nodeCheck = checkNodeVersion();
   const env = loadEnv(envSource);
   const sqliteCheck = checkSqliteDatabase(env.DATABASE_PATH);
+  const audioCheck = await checkAudioSubsystem();
 
-  const nodeLinkCheck = skipNodeLink
-    ? { ok: true, skipped: true }
-    : await probeNodeLink({
-        host: env.NODELINK_HOST,
-        port: env.NODELINK_PORT,
-        password: env.NODELINK_PASSWORD,
-        secure: env.NODELINK_SECURE,
-        fetchImpl,
-      });
-
-  const ok = Boolean(nodeCheck.ok && sqliteCheck.ok && nodeLinkCheck.ok);
+  const ok = Boolean(nodeCheck.ok && sqliteCheck.ok && audioCheck.ok);
 
   return {
     ok,
@@ -179,7 +124,7 @@ export async function runHealthCheck({ skipNodeLink = false, envSource, fetchImp
       hasDevGuildId: Boolean(env.DEV_GUILD_ID),
     },
     sqlite: sqliteCheck,
-    nodeLink: nodeLinkCheck,
+    audio: audioCheck,
   };
 }
 
@@ -187,9 +132,8 @@ const isEntrypoint =
   process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 
 if (isEntrypoint) {
-  const skipNodeLink = process.argv.includes('--skip-nodelink');
   try {
-    const result = await runHealthCheck({ skipNodeLink });
+    const result = await runHealthCheck();
     console.log(JSON.stringify(result, null, 2));
     if (!result.ok) {
       process.exit(1);

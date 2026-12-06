@@ -6,7 +6,7 @@ export default {
   name: 'audio',
   aliases: ['node', 'nodestatus'],
   category: 'general',
-  description: 'Show NodeLink audio node connection state and diagnostics.',
+  description: 'Show single-server in-process audio engine status and diagnostics.',
   usage: 'audio',
 
   /**
@@ -27,25 +27,29 @@ export default {
     });
 
     const audio = snapshot.audio;
-    const nodes = audio.nodes ?? [];
-    const primaryNode = nodes[0];
-    const pingMs =
-      context.audioAdapter && primaryNode?.connected
-        ? await context.audioAdapter.pingNode(primaryNode.identifier)
-        : null;
+    const activePlayers = Number(audio.activePlayers ?? 0);
+    const playingPlayers = Number(audio.playingPlayers ?? 0);
 
     const embed = new EmbedBuilder()
       .setColor(DEFAULTS.EMBED_COLOR)
       .setTitle(`${DEFAULTS.BOT_NAME} — Audio Diagnostics`)
+      .setDescription(
+        'Running in **single-server mode** (`@discordjs/voice` + `ffmpeg-static`, no external audio server required).',
+      )
       .addFields(
         {
           name: 'Audio Status',
-          value: audio.ready ? 'Ready' : 'Unavailable / Connecting',
+          value: audio.ready ? 'Ready' : 'Unavailable',
           inline: true,
         },
         {
-          name: 'Ready Nodes',
-          value: `${audio.readyCount} / ${audio.totalCount}`,
+          name: 'FFmpeg Binary',
+          value: audio.ffmpegAvailable ? 'Available' : 'Missing',
+          inline: true,
+        },
+        {
+          name: 'Active Players',
+          value: `${activePlayers} guild (${playingPlayers} playing)`,
           inline: true,
         },
         {
@@ -53,34 +57,13 @@ export default {
           value: `${snapshot.memoryRssMb} MB RSS`,
           inline: true,
         },
+        {
+          name: 'Runtime',
+          value: `Node.js ${process.version}`,
+          inline: true,
+        },
       )
       .setTimestamp();
-
-    if (nodes.length === 0) {
-      embed.setDescription('No audio nodes are currently configured.');
-    } else {
-      const nodeLines = nodes.map((node, index) => {
-        const latencyLabel =
-          index === 0 && pingMs !== null
-            ? `${pingMs} ms`
-            : node.latencyMs !== null
-              ? `${node.latencyMs} ms`
-              : 'N/A';
-        const protocol = node.secure ? 'wss' : 'ws';
-        const parts = [
-          `**${node.identifier}** (${protocol}://${node.host}:${node.port})`,
-          `State: \`${node.state}\` • Connected: \`${node.connected ? 'yes' : 'no'}\``,
-          `Ping: \`${latencyLabel}\` • NodeLink: \`${node.isNodeLink ? 'yes' : 'unknown'}\``,
-        ];
-        if (node.stats) {
-          parts.push(
-            `Players: \`${node.stats.playingPlayers}/${node.stats.players}\` • CPU: \`${node.stats.cpuSystemLoadPct ?? 'N/A'}%\` • Mem: \`${node.stats.memoryUsedMb ?? 'N/A'} MB\``,
-          );
-        }
-        return parts.join('\n');
-      });
-      embed.setDescription(nodeLines.join('\n\n'));
-    }
 
     await context.reply({ embeds: [embed] });
   },

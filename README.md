@@ -1,10 +1,10 @@
 # Vodka Music 1
 
-A modular, ₹0-hosted Discord music bot built with Node.js (ESM), `discord.js` v14, and planned `Moonlink.js` + `NodeLink` + local `SQLite` support.
+A modular, ₹0-hosted single-server Discord music bot built with Node.js `>=20.18.0` (ESM), `discord.js` v14, `@discordjs/voice` + `ffmpeg-static`, and local SQLite (`node:sqlite` / `sql.js`).
 
 > See [requirements.md](./requirements.md) for the full specification and [phases.md](./phases.md) for the phased delivery roadmap.
 
-## Current Status — Phase 10 Complete (Ready for Self-Hosted Deployment)
+## Current Status — Single-Server Edition (Node.js 20+ Ready)
 
 - Prefix command interface enabled using `,` (`BOT_PREFIX=,`), with slash commands deferred for now per owner preference.
 - Available commands:
@@ -32,16 +32,15 @@ A modular, ₹0-hosted Discord music bot built with Node.js (ESM), `discord.js` 
 - Interactive Components v2 **Now Playing** card (with PNG banner, filter menu, 8 real control buttons, and per-song rotation) and **Track Enqueued** card (`Play Now`, `Play Next`, `Remove`).
 - Local SQLite persistence (`node:sqlite`, versioned migrations with pre-migration backups, `npm run db:backup` / `npm run db:restore -- <backup> --force`, safe restart queue metadata recovery).
 - Source capabilities and provider limitations are documented in [docs/music-sources.md](./docs/music-sources.md).
-- Free-hosting evaluation, resource measurements (~173 MB combined baseline RSS; 512 MB+ recommended), and full Windows/Linux operations runbook are documented in [docs/deployment.md](./docs/deployment.md).
+- Runs completely in **one server / one process** (`npm start` → `node src/index.js`) with **no separate NodeLink/Lavalink server required**.
 - Per-user and per-guild cooldowns on `,play` and `,search`, per-guild operation locks, and bounded `MAX_QUEUE_SIZE`.
 
 ## Prerequisites
 
-- **Node.js** `>=22.22.2` (tested on `v24.16.0`)
+- **Node.js** `>=20.18.0` (compatible with Node 20 e.g. `v20.20.2`, Node 22, and Node 24)
 - A Discord bot application in the Discord Developer Portal with **Message Content Intent** enabled (required while prefix commands are active)
-- **NodeLink** installed separately in `../NodeLink` (never copy GPL-3.0 NodeLink source into this repo)
 
-## Setup (Windows PowerShell & Linux)
+## Setup (Windows PowerShell & Linux / Panel Hosts)
 
 1. **Install bot dependencies:**
    ```powershell
@@ -49,39 +48,27 @@ A modular, ₹0-hosted Discord music bot built with Node.js (ESM), `discord.js` 
    ```
 
 2. **Configure environment variables:**
-   Copy `.env.example` to `.env` if `.env` does not exist yet, then fill in your local values (never commit `.env` or paste tokens into chat/code):
+   Copy `.env.example` to `.env` (or enter in your hosting panel environment settings):
    - `DISCORD_TOKEN` — your Discord bot token
    - `CLIENT_ID` — your Discord application ID
-   - `DEV_GUILD_ID` — your development server ID
-   - `BOT_OWNER_ID` — Discord user ID allowed to run `,stats`
+   - `DEV_GUILD_ID` — optional development server ID
+   - `BOT_OWNER_ID` — Discord user ID for owner-only commands (`,stats` and `,np` management)
    - `BOT_PREFIX` — defaults to `,`
-   - `NODELINK_HOST` — `127.0.0.1`
-   - `NODELINK_PORT` — `3000` (must match `server.port` in `../NodeLink/config.ts`)
-   - `NODELINK_PASSWORD` — choose a strong password and set the exact same value in `../NodeLink/config.ts` (`server.password`) or via `NODELINK_SERVER_PASSWORD`
+   - `DATABASE_PATH` — defaults to `./data/vodka-music.sqlite`
 
-3. **Run tests, syntax check & health pre-flight:**
+3. **Run tests, syntax check & single-server health check:**
    ```powershell
    npm test
    npm run check
-   node scripts/health-check.js --skip-nodelink
-   ```
-
-4. **Start NodeLink (Terminal 1, from `../NodeLink`):**
-   ```powershell
-   npm start
-   ```
-
-5. **Verify live NodeLink health (Terminal 2, from this folder):**
-   ```powershell
    npm run health
    ```
 
-6. **Start Vodka Music 1 (Terminal 2, from this folder):**
+4. **Start Vodka Music 1:**
    ```powershell
    npm start
    ```
 
-> See [docs/deployment.md](./docs/deployment.md) for `systemd` / PM2 setup, SQLite backups (`npm run db:backup`), restore, rollback, and the Section 18.1 hosting qualification matrix.
+> See [docs/deployment.md](./docs/deployment.md) for `systemd` / PM2 setup, SQLite backups (`npm run db:backup`), restore, and rollback.
 
 ## Discord Bot Invite Permissions
 

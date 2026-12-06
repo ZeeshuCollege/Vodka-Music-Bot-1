@@ -1,139 +1,125 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { buildNodeConfig } from '../../src/audio/createManager.js';
-import { calculateBackoffWithJitter, registerNodeEvents } from '../../src/audio/nodeEvents.js';
 import { AudioAdapter } from '../../src/audio/audioAdapter.js';
+import { LocalManager } from '../../src/audio/localManager.js';
+import { FFMPEG_FILTERS } from '../../src/audio/extractors.js';
 import { createLogger } from '../../src/utils/logger.js';
 import { AppError } from '../../src/utils/errors.js';
 
-function createFakeManager(nodeOverrides = {}) {
-  const manager = new EventEmitter();
-  const nodeMap = new Map();
-  const defaultNode = {
-    identifier: 'vodka-main',
-    host: '127.0.0.1',
-    port: 3000,
-    secure: false,
-    state: 'READY',
-    connected: true,
-    destroyed: false,
-    isNodeLink: true,
-    sessionId: 'sess-123',
-    latency: 18,
-    stats: {
-      players: 1,
-      playingPlayers: 1,
-      uptime: 5000,
-      memory: { used: 64 * 1024 * 1024 },
-      cpu: { systemLoad: 0.12 },
+function createMockResource() {
+  return {
+    resource: {
+      volume: {
+        current: 0.5,
+        setVolume(v) {
+          this.current = v;
+        },
+      },
     },
-    async ping() {
-      return 14;
-    },
-    async destroy() {
-      this.destroyed = true;
-      this.connected = false;
-      this.state = 'DESTROYED';
-    },
-    ...nodeOverrides,
+    cleanup() {},
   };
-  nodeMap.set(defaultNode.identifier, defaultNode);
-
-  manager.initialized = true;
-  manager.nodes = {
-    nodes: nodeMap,
-    add(cfg) {
-      nodeMap.set(cfg.identifier, { ...defaultNode, ...cfg, destroyed: false, connect() {} });
-    },
-  };
-  Object.defineProperty(manager, 'readyNodes', {
-    get() {
-      return [...nodeMap.values()].filter((n) => n.state === 'READY');
-    },
-  });
-  Object.defineProperty(manager, 'hasReadyNodes', {
-    get() {
-      return manager.readyNodes.length > 0;
-    },
-  });
-  manager.database = {
-    shutdownCalled: false,
-    async shutdown() {
-      this.shutdownCalled = true;
-    },
-  };
-  return { manager, nodeMap, defaultNode };
 }
 
-describe('audio configuration and adapter', () => {
-  it('maps validated env into Moonlink node config', () => {
-    const config = buildNodeConfig({
-      NODELINK_IDENTIFIER: 'vodka-main',
-      NODELINK_HOST: '127.0.0.1',
-      NODELINK_PORT: 3000,
-      NODELINK_PASSWORD: 'secret-password',
-      NODELINK_SECURE: false,
-    });
-
-    assert.equal(config.identifier, 'vodka-main');
-    assert.equal(config.host, '127.0.0.1');
-    assert.equal(config.port, 3000);
-    assert.equal(config.password, 'secret-password');
-    assert.equal(config.secure, false);
-  });
-
-  it('calculates bounded exponential backoff with jitter', () => {
-    assert.equal(calculateBackoffWithJitter(1, 5000, 60000, () => 0), 5000);
-    assert.equal(calculateBackoffWithJitter(2, 5000, 60000, () => 0), 10000);
-    assert.equal(calculateBackoffWithJitter(10, 5000, 60000, () => 1), 60000);
-  });
-
-  it('reports sanitized node status without exposing passwords and handles offline nodes', async () => {
+describe('single-server audio manager, player, and adapter', () => {
+  it('initializes LocalManager and AudioAdapter in single-server mode', async () => {
     const logger = createLogger({ level: 'silent', destination: new PassThrough() });
-    const { manager } = createFakeManager({ password: 'must-not-appear' });
+    const fakeClient = { guilds: { cache: new Map() } };
+    const manager = new LocalManager({ client: fakeClient, logger });
     const adapter = new AudioAdapter({ manager, logger });
 
     assert.equal(adapter.isReady(), true);
-    assert.equal(await adapter.pingNode(), 14);
-
-    const snapshot = adapter.getStatusSnapshot();
-    assert.equal(snapshot.ready, true);
-    assert.equal(snapshot.readyCount, 1);
-    assert.equal(JSON.stringify(snapshot).includes('must-not-appear'), false);
-
-    // Offline node behavior
-    const offline = createFakeManager({ state: 'DISCONNECTED', connected: false });
-    const offlineAdapter = new AudioAdapter({ manager: offline.manager, logger });
-    assert.equal(offlineAdapter.isReady(), false);
-    assert.equal(await offlineAdapter.pingNode(), null);
-    assert.throws(() => offlineAdapter.requireReadyNode(), AppError);
-  });
-
-  it('shuts down nodes and manager database cleanly', async () => {
-    const logger = createLogger({ level: 'silent', destination: new PassThrough() });
-    const { manager, defaultNode } = createFakeManager();
-    let shuttingDown = false;
-
-    const events = registerNodeEvents(manager, {
-      logger,
-      nodeConfig: { identifier: 'vodka-main' },
-      isShuttingDown: () => shuttingDown,
-    });
-
-    const adapter = new AudioAdapter({
-      manager,
-      logger,
-      clearRecoveryTimers: events.clearAllRecoveryTimers,
-      setShuttingDown: (val) => {
-        shuttingDown = val;
-      },
-    });
+    const snap = adapter.getStatusSnapshot();
+    assert.equal(snap.mode, 'single-server');
+    assert.equal(snap.ffmpegAvailable, true);
+    assert.equal(snap.ready, true);
+    assert.equal(snap.activePlayers, 0);
 
     await adapter.shutdown();
-    assert.equal(shuttingDown, true);
-    assert.equal(defaultNode.destroyed, true);
-    assert.equal(manager.database.shutdownCalled, true);
+    assert.equal(adapter.isReady(), false);
+    assert.throws(() => adapter.requireReadyNode(), AppError);
+  });
+
+  it('plays tracks, updates volume/filters/loop/back/skip, and shuts down cleanly', async () => {
+    const logger = createLogger({ level: 'silent', destination: new PassThrough() });
+    const fakeClient = { guilds: { cache: new Map() } };
+    const manager = new LocalManager({ client: fakeClient, logger });
+
+    const createdParams = [];
+    const player = manager.createPlayer({
+      guildId: 'g1',
+      voiceChannelId: 'vc1',
+      textChannelId: 'tc1',
+      volume: 60,
+      createResourceFn: async (opts) => {
+        createdParams.push(opts);
+        return createMockResource();
+      },
+    });
+    // Stub @discordjs/voice AudioPlayer transport for unit isolation
+    player.audioPlayer = {
+      on() {},
+      play() {},
+      pause() {
+        return true;
+      },
+      unpause() {
+        return true;
+      },
+      stop() {
+        return true;
+      },
+    };
+    player.connected = true;
+
+    const events = [];
+    manager.on('trackStart', (_p, track) => events.push(`start:${track.identifier}`));
+    manager.on('trackEnd', (_p, track, reason) => events.push(`end:${track.identifier}:${reason}`));
+    manager.on('queueEnd', () => events.push('queueEnd'));
+
+    player.queue.add([
+      { identifier: 't1', title: 'Track 1', duration: 120_000, isSeekable: true, isStream: false },
+      { identifier: 't2', title: 'Track 2', duration: 150_000, isSeekable: true, isStream: false },
+    ]);
+
+    assert.equal(await player.play(), true);
+    assert.equal(player.current.identifier, 't1');
+    assert.equal(player.volume, 60);
+
+    player.setVolume(80);
+    assert.equal(player.volume, 80);
+
+    await player.pause();
+    assert.equal(player.paused, true);
+    await player.resume();
+    assert.equal(player.paused, false);
+
+    player.filters.clear();
+    player.filters.enable('nightcore');
+    await player.filters.apply();
+    assert.equal(createdParams.at(-1).filterPreset, 'nightcore');
+
+    await player.skip();
+    assert.equal(player.current.identifier, 't2');
+    assert.equal(player.previous.length, 1);
+
+    assert.equal(await player.back(), true);
+    assert.equal(player.current.identifier, 't1');
+
+    player.setLoop('track');
+    assert.equal(player.loop, 'track');
+
+    await player.destroy('Test done');
+    assert.equal(player.destroyed, true);
+    assert.equal(manager.players.size, 0);
+    assert.ok(events.includes('start:t1'));
+    assert.ok(events.includes('end:t1:skipped'));
+  });
+
+  it('maps supported filter presets cleanly to FFmpeg filter expressions', () => {
+    assert.equal(FFMPEG_FILTERS.reset, null);
+    assert.equal(typeof FFMPEG_FILTERS.nightcore, 'string');
+    assert.equal(typeof FFMPEG_FILTERS['bassboost-medium'], 'string');
+    assert.equal(typeof FFMPEG_FILTERS.vaporwave, 'string');
   });
 });

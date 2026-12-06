@@ -46,12 +46,10 @@ export default {
       startedAt: context.startedAt,
     });
 
-    const nodes = snapshot.audio.nodes ?? [];
-    const activePlayers = context.audioAdapter?.manager?.players?.size ?? 0;
-    const playingPlayers = nodes.reduce(
-      (sum, node) => sum + Number(node.stats?.playingPlayers ?? 0),
-      0,
-    );
+    const audio = snapshot.audio ?? {};
+    const activePlayers =
+      context.audioAdapter?.manager?.players?.size ?? Number(audio.activePlayers ?? 0);
+    const playingPlayers = Number(audio.playingPlayers ?? 0);
 
     const dbStatus = context.getDatabaseStatus?.() ?? null;
     const dbText = dbStatus
@@ -60,20 +58,11 @@ export default {
         : 'Disconnected'
       : 'Unknown';
 
-    const nodeSummary =
-      nodes.length === 0
-        ? 'No nodes configured'
-        : nodes
-            .map((node) => {
-              const mem = node.stats?.memoryUsedMb !== null && node.stats?.memoryUsedMb !== undefined
-                ? `${node.stats.memoryUsedMb} MB`
-                : 'N/A';
-              const cpu = node.stats?.cpuSystemLoadPct !== null && node.stats?.cpuSystemLoadPct !== undefined
-                ? `${node.stats.cpuSystemLoadPct}%`
-                : 'N/A';
-              return `**${node.identifier}**: \`${node.state}\` (${node.connected ? 'connected' : 'disconnected'}) • CPU \`${cpu}\` • Mem \`${mem}\``;
-            })
-            .join('\n');
+    const audioSummary = [
+      `Mode: \`${audio.mode ?? 'single-server'}\``,
+      `Engine: \`${audio.engine ?? '@discordjs/voice + ffmpeg-static'}\``,
+      `Status: \`${audio.ready ? 'ready' : 'unavailable'}\` • FFmpeg: \`${audio.ffmpegAvailable !== false ? 'ok' : 'missing'}\``,
+    ].join('\n');
 
     const embed = new EmbedBuilder()
       .setColor(DEFAULTS.EMBED_COLOR)
@@ -98,8 +87,8 @@ export default {
         },
         { name: 'SQLite Database', value: dbText, inline: true },
         {
-          name: `Audio Nodes (${snapshot.audio.readyCount}/${snapshot.audio.totalCount} ready)`,
-          value: nodeSummary,
+          name: 'Audio Engine',
+          value: audioSummary,
           inline: false,
         },
       )

@@ -92,7 +92,7 @@ export const DISABLED_SOURCE_REASONS = Object.freeze([
   {
     name: 'Apple Music',
     hosts: ['music.apple.com'],
-    reason: 'Disabled: requires a configured Apple Music mediaApiToken in NodeLink.',
+    reason: 'Disabled: requires paid/restricted Apple Music catalog licensing.',
   },
   {
     name: 'Deezer',
@@ -102,12 +102,12 @@ export const DISABLED_SOURCE_REASONS = Object.freeze([
   {
     name: 'Tidal',
     hosts: ['tidal.com', 'listen.tidal.com'],
-    reason: 'Disabled: requires a configured Tidal API token in NodeLink.',
+    reason: 'Disabled: requires external Tidal API credentials.',
   },
   {
     name: 'Qobuz',
     hosts: ['qobuz.com', 'play.qobuz.com', 'open.qobuz.com'],
-    reason: 'Disabled: requires a configured Qobuz user token in NodeLink.',
+    reason: 'Disabled: requires a paid Qobuz user token.',
   },
 ]);
 

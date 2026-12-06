@@ -21,19 +21,6 @@ function emptyToUndefined(value) {
 
 const optionalSnowflake = z.preprocess(emptyToUndefined, snowflakeSchema.optional());
 
-const booleanFromEnv = z.preprocess((value) => {
-  if (value === undefined || (typeof value === 'string' && value.trim() === '')) {
-    return DEFAULTS.NODELINK_SECURE;
-  }
-  if (typeof value === 'boolean') return value;
-  if (typeof value === 'string') {
-    const normalized = value.trim().toLowerCase();
-    if (normalized === 'true' || normalized === '1') return true;
-    if (normalized === 'false' || normalized === '0') return false;
-  }
-  return value;
-}, z.boolean({ message: 'Must be "true" or "false"' }));
-
 const envSchema = z.object({
   DISCORD_TOKEN: z.string().trim().min(1, 'DISCORD_TOKEN is required'),
   CLIENT_ID: snowflakeSchema,
@@ -42,24 +29,6 @@ const envSchema = z.object({
   BOT_PREFIX: z.preprocess(
     emptyToUndefined,
     z.string().trim().min(1).max(5).default(DEFAULTS.BOT_PREFIX),
-  ),
-
-  NODELINK_HOST: z.preprocess(
-    emptyToUndefined,
-    z.string().trim().min(1).default(DEFAULTS.NODELINK_HOST),
-  ),
-  NODELINK_PORT: z.preprocess(
-    emptyToUndefined,
-    z.coerce.number().int().min(1).max(65535).default(DEFAULTS.NODELINK_PORT),
-  ),
-  NODELINK_PASSWORD: z
-    .string({ message: 'NODELINK_PASSWORD is required' })
-    .trim()
-    .min(1, 'NODELINK_PASSWORD is required'),
-  NODELINK_SECURE: booleanFromEnv,
-  NODELINK_IDENTIFIER: z.preprocess(
-    emptyToUndefined,
-    z.string().trim().min(1).default(DEFAULTS.NODELINK_IDENTIFIER),
   ),
 
   NODE_ENV: z.preprocess(
@@ -141,16 +110,9 @@ export function loadEnv(options = {}) {
  */
 export function getEnvWarnings(env) {
   const warnings = [];
-  if (env.NODELINK_PASSWORD === 'change-this-password') {
+  if (!env.BOT_OWNER_ID) {
     warnings.push(
-      'NODELINK_PASSWORD is still set to the example placeholder "change-this-password". Change it in both .env and NodeLink config.ts.',
-    );
-  }
-  const host = String(env.NODELINK_HOST ?? '');
-  const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
-  if (!isLoopback && !env.NODELINK_SECURE) {
-    warnings.push(
-      `NODELINK_HOST (${host}) is not loopback while NODELINK_SECURE=false. Enable TLS if traffic crosses a public network.`,
+      'BOT_OWNER_ID is not set in .env; owner-only commands (,stats, ,np management) are disabled until configured.',
     );
   }
   return warnings;

@@ -355,18 +355,13 @@ describe('Phase 9 settings service, DJ permissions, and admin commands', () => {
         audioAdapter: {
           manager: { players: new Collection([['222222222222222222', {}]]) },
           getStatusSnapshot: () => ({
+            mode: 'single-server',
+            engine: '@discordjs/voice + ffmpeg-static + innertube',
             initialized: true,
             ready: true,
-            readyCount: 1,
-            totalCount: 1,
-            nodes: [
-              {
-                identifier: 'vodka-main',
-                state: 'CONNECTED',
-                connected: true,
-                stats: { playingPlayers: 1, cpuSystemLoadPct: 3.5, memoryUsedMb: 42 },
-              },
-            ],
+            ffmpegAvailable: true,
+            activePlayers: 1,
+            playingPlayers: 1,
           }),
         },
         getDatabaseStatus: () => ({ connected: true, appliedMigrations: 1 }),

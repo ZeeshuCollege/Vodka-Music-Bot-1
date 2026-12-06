@@ -21,7 +21,11 @@ export function backupDatabase(dbPath, outputPath) {
 
   const conn = new SqliteConnection(sourcePath);
   try {
-    conn.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    try {
+      conn.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    } catch {
+      // Ignored on drivers without WAL mode
+    }
   } finally {
     conn.close();
   }
