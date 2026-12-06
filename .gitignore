@@ -17,7 +17,7 @@ data/*.bak
 logs/
 *.log
 coverage/
-.moonlink/
+data/bin/
 
 # OS & editor junk
 .DS_Store

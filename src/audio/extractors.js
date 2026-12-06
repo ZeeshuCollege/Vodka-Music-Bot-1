@@ -1,5 +1,7 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { Readable } from 'node:stream';
 import { StreamType, createAudioResource } from '@discordjs/voice';
 import ffmpegStaticPath from 'ffmpeg-static';
@@ -30,6 +32,83 @@ export const FFMPEG_FILTERS = Object.freeze({
 
 let innertubePromise = null;
 let cachedSoundCloudClientId = null;
+let resolvedYtDlpPromise = null;
+
+function getYtDlpDownloadInfo() {
+  if (process.platform === 'win32') {
+    return {
+      filename: 'yt-dlp.exe',
+      url: 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe',
+    };
+  }
+  if (process.platform === 'darwin') {
+    return {
+      filename: 'yt-dlp',
+      url: 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos',
+    };
+  }
+  if (process.arch === 'arm64' || process.arch === 'aarch64') {
+    return {
+      filename: 'yt-dlp',
+      url: 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux_aarch64',
+    };
+  }
+  return {
+    filename: 'yt-dlp',
+    url: 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux',
+  };
+}
+
+/**
+ * Resolves yt-dlp from env, PATH, cached data/bin/, or downloads the standalone release binary once.
+ * Standalone Linux/Windows binaries do not require Python.
+ * @param {import('pino').Logger} [logger]
+ */
+export async function resolveYtDlpBinary(logger) {
+  if (!resolvedYtDlpPromise) {
+    resolvedYtDlpPromise = (async () => {
+      const envBin = process.env.YTDLP_PATH?.trim();
+      if (envBin && fs.existsSync(envBin)) {
+        return envBin;
+      }
+
+      const { filename, url } = getYtDlpDownloadInfo();
+      const localBin = path.resolve('data', 'bin', filename);
+      if (fs.existsSync(localBin)) {
+        return localBin;
+      }
+
+      const pathCheck = spawnSync('yt-dlp', ['--version'], {
+        stdio: 'ignore',
+        timeout: 4000,
+      });
+      if (pathCheck.status === 0) {
+        return 'yt-dlp';
+      }
+
+      try {
+        logger?.info({ url, localBin }, 'Downloading standalone yt-dlp binary for YouTube playback');
+        fs.mkdirSync(path.dirname(localBin), { recursive: true });
+        const res = await fetch(url, { redirect: 'follow' });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const buf = Buffer.from(await res.arrayBuffer());
+        const tmp = `${localBin}.tmp-${process.pid}`;
+        fs.writeFileSync(tmp, buf);
+        if (process.platform !== 'win32') {
+          fs.chmodSync(tmp, 0o755);
+        }
+        fs.renameSync(tmp, localBin);
+        return localBin;
+      } catch (err) {
+        logger?.warn({ err }, 'Could not provision standalone yt-dlp binary');
+        return null;
+      }
+    })();
+  }
+  return resolvedYtDlpPromise;
+}
 
 /**
  * Lazily initializes and caches a shared Innertube client.
@@ -641,7 +720,7 @@ export function createRangeStream(url, contentLength = 0, headers = {}, chunkSiz
   });
 }
 
-async function resolvePlayableInput(track) {
+async function resolvePlayableInput(track, logger) {
   let target = track;
 
   if (track?.sourceName === 'spotify') {
@@ -667,25 +746,38 @@ async function resolvePlayableInput(track) {
       });
     }
     return {
+      mode: 'ffmpeg-url',
       url: directUrl,
       headers: { 'User-Agent': BROWSER_USER_AGENT },
-      useRange: false,
-      contentLength: 0,
     };
   }
 
   if (target?.sourceName === 'soundcloud') {
-    const streamUrl = await resolveSoundCloudStreamUrl(target.uri);
-    return {
-      url: streamUrl,
-      headers: { 'User-Agent': BROWSER_USER_AGENT },
-      useRange: false,
-      contentLength: 0,
-    };
+    try {
+      const streamUrl = await resolveSoundCloudStreamUrl(target.uri);
+      return {
+        mode: 'ffmpeg-url',
+        url: streamUrl,
+        headers: { 'User-Agent': BROWSER_USER_AGENT },
+      };
+    } catch (scErr) {
+      const ytdlpBin = await resolveYtDlpBinary(logger);
+      if (ytdlpBin && target.uri) {
+        return { mode: 'ytdlp', bin: ytdlpBin, url: target.uri };
+      }
+      throw scErr;
+    }
   }
 
-  // YouTube / YouTube Music
+  // YouTube / YouTube Music — prefer yt-dlp streaming (avoids YouTube's 1 MB unauthenticated iOS 403 cutoff)
   const videoId = extractYouTubeVideoId(target?.uri) || target?.identifier;
+  const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
+  const ytdlpBin = await resolveYtDlpBinary(logger);
+  if (ytdlpBin) {
+    return { mode: 'ytdlp', bin: ytdlpBin, url: canonicalUrl };
+  }
+
+  // Emergency pure-JS fallback when standalone yt-dlp cannot be provisioned
   const yt = await getInnertube();
   const info = await yt.getBasicInfo(videoId, { client: 'IOS' });
   const fmt = info?.chooseFormat?.({ type: 'audio', quality: 'best' });
@@ -696,9 +788,9 @@ async function resolvePlayableInput(track) {
   }
 
   return {
+    mode: 'range-stream',
     url: fmt.url,
     headers: { 'User-Agent': IOS_USER_AGENT },
-    useRange: true,
     contentLength: Number(fmt.content_length ?? 0),
   };
 }
@@ -727,14 +819,15 @@ export async function createFfmpegAudioResource({
     });
   }
 
-  const resolved = await resolvePlayableInput(track);
+  const resolved = await resolvePlayableInput(track, logger);
   let inputStream = null;
+  let ytdlpProc = null;
 
   const args = ['-v', 'error'];
   const seekSec = Math.max(0, Number(seekMs) || 0) / 1000;
+  const usesStdin = resolved.mode === 'ytdlp' || resolved.mode === 'range-stream';
 
-  if (resolved.useRange) {
-    inputStream = createRangeStream(resolved.url, resolved.contentLength, resolved.headers);
+  if (usesStdin) {
     args.push('-i', 'pipe:0');
     if (seekSec > 0) {
       args.push('-ss', seekSec.toFixed(2));
@@ -757,16 +850,46 @@ export async function createFfmpegAudioResource({
   args.push('-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1');
 
   const ffmpeg = spawn(ffmpegStaticPath, args, {
-    stdio: [resolved.useRange ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+    stdio: [usesStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
   });
 
-  if (inputStream && ffmpeg.stdin) {
+  if (resolved.mode === 'ytdlp') {
+    ytdlpProc = spawn(
+      resolved.bin,
+      ['--no-playlist', '--no-warnings', '-q', '-f', 'bestaudio/best', '-o', '-', resolved.url],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+
+    let ytdlpErr = '';
+    ytdlpProc.stderr?.on('data', (chunk) => {
+      if (ytdlpErr.length < 1024) ytdlpErr += chunk.toString();
+    });
+    ytdlpProc.stdout?.pipe(ffmpeg.stdin);
+    ffmpeg.stdin?.on('error', () => {});
+    ytdlpProc.on('error', (err) => {
+      logger?.warn({ err, title: track?.title }, 'Upstream yt-dlp process failed');
+      try {
+        if (!ffmpeg.killed) ffmpeg.kill('SIGKILL');
+      } catch {
+        // Ignore cleanup errors
+      }
+    });
+    ytdlpProc.on('close', (code) => {
+      if (code && code !== 0) {
+        logger?.warn(
+          { code, stderr: ytdlpErr.trim(), title: track?.title },
+          'Upstream yt-dlp exited with non-zero code',
+        );
+      }
+    });
+  } else if (resolved.mode === 'range-stream') {
+    inputStream = createRangeStream(resolved.url, resolved.contentLength, resolved.headers);
     inputStream.pipe(ffmpeg.stdin);
-    ffmpeg.stdin.on('error', () => {});
+    ffmpeg.stdin?.on('error', () => {});
     inputStream.on('error', (err) => {
       logger?.warn({ err, title: track?.title }, 'Upstream audio chunk stream error');
       try {
-        ffmpeg.kill('SIGKILL');
+        if (!ffmpeg.killed) ffmpeg.kill('SIGKILL');
       } catch {
         // Ignore if already exited
       }
@@ -800,6 +923,13 @@ export async function createFfmpegAudioResource({
     cleaned = true;
     try {
       inputStream?.destroy();
+    } catch {
+      // Ignore cleanup errors
+    }
+    try {
+      if (ytdlpProc && !ytdlpProc.killed) {
+        ytdlpProc.kill('SIGKILL');
+      }
     } catch {
       // Ignore cleanup errors
     }
